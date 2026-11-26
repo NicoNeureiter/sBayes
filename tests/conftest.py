@@ -1,6 +1,9 @@
+import os
 import pytest
 
 from pathlib import Path
+
+import jax
 
 from sbayes.experiment_setup import Experiment
 from sbayes.load_data import Data
@@ -9,6 +12,16 @@ from sbayes.mcmc_setup import MCMCSetup
 from sbayes.model.model import Model
 
 TEST_DATA = Path(__file__).parent / "data"
+
+# Most of the test time goes into compiling models, which are the same between test runs.
+# The cache is kept with the test tooling, not in ~/.cache. Setting the environment
+# variable stops `sbayes.cli` from switching to its default location.
+JAX_CACHE = Path(__file__).parent.parent / ".pytest_cache" / "jax"
+os.environ.setdefault("JAX_COMPILATION_CACHE_DIR", str(JAX_CACHE))
+jax.config.update("jax_compilation_cache_dir", os.environ["JAX_COMPILATION_CACHE_DIR"])
+# Also keep the many small programs compiled while the model is traced; together they
+# cost more than the few large ones that JAX caches by default.
+jax.config.update("jax_persistent_cache_min_compile_time_secs", 0)
 
 @pytest.fixture
 def prior_dict() -> dict:

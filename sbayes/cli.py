@@ -70,13 +70,16 @@ def set_numpyro_platform(use_gpu: bool, num_cpus: int) -> None:
 def enable_jax_compilation_cache() -> None:
     """Persist compiled JAX programs on disk, so that later runs skip recompilation.
 
-    Uses `~/.cache/sbayes/jax`, unless `JAX_COMPILATION_CACHE_DIR` is set.
+    Uses `~/.cache/sbayes/jax`, unless `JAX_COMPILATION_CACHE_DIR` is set. Programs
+    that compile quickly are kept too: tracing the model compiles many of them, and
+    together they take longer than the few large ones.
     """
     import jax
 
     if not os.environ.get("JAX_COMPILATION_CACHE_DIR"):
         cache_dir = Path.home() / ".cache" / "sbayes" / "jax"
         jax.config.update("jax_compilation_cache_dir", str(cache_dir))
+    jax.config.update("jax_persistent_cache_min_compile_time_secs", 0)
 
 
 def run_experiment(
