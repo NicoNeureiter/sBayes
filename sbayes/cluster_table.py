@@ -15,6 +15,11 @@ The table is meant to be human-readable and editable:
 - the column order sets the cluster order (e.g. the colours on a map)
 - the column names set the cluster names. Tables label the clusters Z1, Z2, ... in
   place of the internal names a0, a1, ... of the samples and stats files
+
+References for different numbers of clusters can be chained (see `order_like`): the
+clusters of the reference for K that match a cluster of the reference for a lower K
+come first, in the same order, and the additional clusters come last. Clusters then
+keep their position, and so their colour, across K wherever they can be matched.
 - the `object` column holds the object index in the data, and the optional `id` and
   `name` columns identify the objects. If `id` is given, objects are matched by ID.
 """
@@ -26,6 +31,7 @@ from dataclasses import dataclass
 from numpy.typing import NDArray
 from pathlib import Path
 from sbayes.results import Results, cluster_overlap, match_mean_clusters
+from scipy.optimize import linear_sum_assignment
 from sbayes.util import PathLike
 
 import numpy as np
@@ -187,6 +193,58 @@ class ClusterReference:
                 f"have {n_objects}."
             )
         return self.mean_clusters
+
+
+def order_like(
+    mean_clusters: NDArray,
+    lower: ClusterReference,
+    object_ids: list | None = None,
+    min_overlap: float = 0.2,
+) -> tuple[NDArray[np.intp], NDArray[np.intp], NDArray]:
+    """Order clusters like the clusters of a reference with fewer clusters.
+
+    Each cluster of `lower` is matched to at most one cluster. Matches with an
+    overlap (see `cluster_overlap`) below `min_overlap` are dropped, since they are
+    clusters that the two results do not share. The matched clusters come first, in
+    the order of `lower`, followed by the others from largest to smallest.
+
+    Args:
+        mean_clusters: mean membership of each object in each cluster.
+            shape: (n_clusters, n_objects)
+        lower: the reference to follow, usually with fewer clusters
+        object_ids: the ID of each object, used to match the objects to `lower`.
+            None = match by position.
+        min_overlap: the lowest overlap that counts as a match
+
+    Returns:
+        The order (cluster `order[i]` goes to position `i`), and for each position the
+        index of the matched cluster in `lower` (-1 if none) and the overlap with it
+        (NaN if none).
+
+    Raises:
+        ValueError: if the objects do not match.
+    """
+    n_clusters, n_objects = mean_clusters.shape
+    lower_mean = lower.mean_clusters_for(object_ids, n_objects)
+    # Match on the overlap itself: unlike the product of the memberships, it does not
+    # favour large clusters, which matters when not every cluster has a counterpart
+    pairwise = cluster_overlap(lower_mean[:, None, :], mean_clusters[None, :, :])
+    rows, cols = linear_sum_assignment(pairwise, maximize=True)
+    overlap = pairwise[rows, cols]
+
+    keep = overlap >= min_overlap
+    matched = list(cols[keep])  # rows are sorted, so this follows the order of `lower`
+    rest = [c for c in np.argsort(-mean_clusters.sum(axis=1), kind="stable") if c not in matched]
+    order = np.array(matched + rest, dtype=np.intp)
+    lower_index = np.concatenate([rows[keep], np.full(len(rest), -1)]).astype(np.intp)
+    overlaps = np.concatenate([overlap[keep], np.full(len(rest), np.nan)])
+    return order, lower_index, overlaps
+
+
+def closest_lower(references: dict[int, ClusterReference | PathLike], n_clusters: int):
+    """The reference with the most clusters below `n_clusters`, or None if there is none."""
+    lower = [k for k, r in references.items() if k < n_clusters and r is not None]
+    return references[max(lower)] if lower else None
 
 
 def find_reference_files(path: PathLike) -> dict[int, Path]:

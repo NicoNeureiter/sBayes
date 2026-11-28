@@ -10,6 +10,12 @@ With --write-reference, the mean cluster memberships of the reference run are al
 written to `cluster_reference_K{K}.tsv` (see `sbayes.cluster_table`). sBlot can
 align results to this table, and it can be edited by hand, e.g. to reorder clusters.
 
+The numbers of clusters are processed in increasing order, and the clusters of each
+reference run are ordered like those of the reference with the next lower number of
+clusters (see `sbayes.cluster_table.order_like`): the clusters found at a lower K come
+first, the additional ones last. The lower reference is the one aligned just before,
+or the one in the --write-reference directory.
+
 Usage:
     sbayesAlignClusters results/my_experiment
     sbayesAlignClusters results/my_experiment/K5 --reference 2
@@ -27,7 +33,10 @@ from collections import defaultdict
 from dataclasses import dataclass
 from numpy.typing import NDArray
 from pathlib import Path
-from sbayes.cluster_table import ClusterReference, reference_file_name
+from sbayes.cluster_table import (
+    ClusterReference, closest_lower, find_reference_files, order_like, reference_file_name,
+    table_cluster_names,
+)
 from sbayes.results import alignment_permutation, cluster_overlap
 from sbayes.sampling.loggers import (
     build_stats_table, permute_clusters, read_stats_samples, write_stats_table
@@ -107,7 +116,9 @@ def align_runs(
     burn_in: float = 0.1,
     warn_below: float = 0.5,
     reference_dir: Path | None = None,
-) -> dict[Run, NDArray]:
+    lower: ClusterReference | None = None,
+    min_overlap: float = 0.2,
+) -> tuple[dict[Run, NDArray], ClusterReference]:
     """Align the clusters of `runs` to `reference` and rewrite their stats files.
 
     The runs are processed one at a time, so that only the reference and one other run
@@ -122,9 +133,14 @@ def align_runs(
         warn_below: report clusters whose overlap with the reference is below this
         reference_dir: if given, write the mean cluster memberships of the reference
             run (after the burn-in) to `cluster_reference_K{K}.tsv` in this directory
+        lower: if given, first order the clusters of the reference run like the
+            clusters of this reference, usually one with fewer clusters (see
+            `order_like`)
+        min_overlap: the lowest overlap with a cluster of `lower` that counts as a match
 
     Returns:
-        The overlap of each cluster with the reference, per run.
+        The overlap of each cluster with the reference, per run, and the mean cluster
+        memberships of the reference run as a cluster reference.
 
     Raises:
         ValueError: if the runs do not describe the same number of clusters and objects.
@@ -133,12 +149,24 @@ def align_runs(
     ref_clusters = mean_clusters(ref_arrays, burn_in)
     cluster_names = ref_metadata["cluster_names"]
 
+    if lower is not None:
+        order, lower_index, overlap = order_like(
+            ref_clusters.mean(axis=0), lower, ref_metadata.get("object_ids"), min_overlap
+        )
+        ref_arrays = permute_clusters(ref_metadata, ref_arrays, order)
+        ref_clusters = ref_clusters[:, order]
+        print(f"Ordered like the reference with K={lower.n_clusters}: " + "  ".join(
+            f"{name}={lower.cluster_names[i]} ({o:.2f})" if i >= 0 else f"{name} new"
+            for name, i, o in zip(table_cluster_names(cluster_names), lower_index, overlap)
+        ))
+
     write_stats_table(build_stats_table(ref_metadata, ref_arrays), reference.stats_path)
     print(f"Reference: {reference.stats_path}")
     del ref_arrays
 
+    ref_table = ClusterReference.from_metadata(ref_clusters.mean(axis=0), ref_metadata)
     if reference_dir is not None:
-        write_reference(ref_clusters.mean(axis=0), ref_metadata, reference_dir)
+        write_reference(ref_table, reference_dir)
 
     overlaps = {}
     for run in runs:
@@ -178,15 +206,11 @@ def align_runs(
                 f"different clusters, so their traces are not comparable."
             )
 
-    return overlaps
+    return overlaps, ref_table
 
 
-def write_reference(mean_clusters: NDArray, metadata: dict, directory: Path) -> Path:
-    """Write the cluster reference table for one number of clusters.
-
-    The object IDs and names are taken from the metadata of the samples file.
-    """
-    reference = ClusterReference.from_metadata(mean_clusters, metadata)
+def write_reference(reference: ClusterReference, directory: Path) -> Path:
+    """Write the cluster reference table for one number of clusters."""
     path = directory / reference_file_name(reference.n_clusters)
     reference.write(path)
     print(f"Cluster reference: {path}")
@@ -200,8 +224,12 @@ def main(
     burn_in: float = 0.1,
     warn_below: float = 0.5,
     reference_dir: Path | None = None,
+    min_overlap: float = 0.2,
 ) -> None:
     """Align the runs found in `paths`, separately for each number of clusters.
+
+    The numbers of clusters are processed in increasing order, and the reference run
+    of each is ordered like the reference of the next lower one (see `align_runs`).
 
     Args:
         paths: directories with runs (see `find_runs`). The reference run is taken
@@ -212,6 +240,8 @@ def main(
         warn_below: report clusters whose overlap with the reference is below this
         reference_dir: if given, write a cluster reference table per number of
             clusters to this directory (see `align_runs`)
+        min_overlap: the lowest overlap with a cluster of the lower reference that
+            counts as a match
     """
     if not 0.0 <= burn_in < 1.0:
         raise ValueError(f"`burn_in` must be in [0, 1), but was {burn_in}.")
@@ -230,6 +260,11 @@ def main(
         print("No runs found.")
         return
 
+    # References of lower K: those already in reference_dir, then those aligned here
+    references: dict[int, ClusterReference | Path] = {}
+    if reference_dir is not None and reference_dir.exists():
+        references.update(find_reference_files(reference_dir))
+
     for n_clusters, runs in sorted(runs_by_k.items()):
         print(f"\nK={n_clusters}: {len(runs)} runs")
         if reference is None:
@@ -244,9 +279,12 @@ def main(
                 continue
             ref_run = candidates[0]
 
-        align_runs(
+        lower = closest_lower(references, n_clusters)
+        if isinstance(lower, Path):
+            lower = ClusterReference.read(lower)
+        _, references[n_clusters] = align_runs(
             runs, ref_run, burn_in=burn_in, warn_below=warn_below,
-            reference_dir=reference_dir,
+            reference_dir=reference_dir, lower=lower, min_overlap=min_overlap,
         )
 
 
@@ -278,6 +316,10 @@ def cli() -> None:
              "cluster_reference_K{K}.tsv in DIR (default: the first results "
              "directory). sBlot can align results to these tables.",
     )
+    parser.add_argument("--min-overlap", type=float, default=0.2,
+                        help="The lowest overlap with a cluster of the reference with "
+                             "the next lower K that counts as the same cluster "
+                             "(default: 0.2).")
     args = parser.parse_args()
     reference_dir = args.paths[0] if args.write_reference is True else args.write_reference
     main(
@@ -287,6 +329,7 @@ def cli() -> None:
         burn_in=args.burn_in,
         warn_below=args.warn_below,
         reference_dir=reference_dir,
+        min_overlap=args.min_overlap,
     )
 
 

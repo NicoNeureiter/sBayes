@@ -10,7 +10,8 @@ from sbayes.load_data import FeatureType
 from sbayes.sampling.loggers import write_stats_file
 from sbayes.tools._h5 import parse_run_location
 from sbayes.cluster_table import (
-    ClusterReference, align_to_reference, find_reference_files, table_cluster_names
+    ClusterReference, align_to_reference, find_reference_files, order_like,
+    table_cluster_names,
 )
 from sbayes.results import Results, cluster_overlap
 from sbayes.tools.summarize_clusters import main as summarize_main
@@ -394,7 +395,7 @@ def test_align_runs_relabels_the_stats_files(tmp_path):
     runs = find_runs(tmp_path)
     assert [r.run_id for r in runs] == [0, 1]
 
-    overlaps = align_runs(runs, reference=runs[0], burn_in=0.0)
+    overlaps, _ = align_runs(runs, reference=runs[0], burn_in=0.0)
 
     stats_0 = pd.read_csv(tmp_path / "K2" / "stats_K2_0.tsv", sep="\t")
     stats_1 = pd.read_csv(tmp_path / "K2" / "stats_K2_1.tsv", sep="\t")
@@ -506,6 +507,60 @@ def test_align_main_writes_the_reference(tmp_path):
     assert reference.object_names is None
     # Run 0 is the reference, in which cluster a0 is B (objects 2 and 3)
     np.testing.assert_allclose(reference.mean_clusters, [[0, 0, 0.9, 0.9], [0.9, 0.9, 0, 0]])
+
+
+def memberships(*members: list[int], n_objects: int = 6) -> np.ndarray:
+    """Mean memberships of clusters with the given objects. shape: (n_clusters, n_objects)"""
+    mean = np.zeros((len(members), n_objects))
+    for i, objects in enumerate(members):
+        mean[i, objects] = 0.9
+    return mean
+
+
+def test_order_like_puts_the_clusters_of_a_lower_k_first():
+    lower = ClusterReference(["Z1", "Z2"], memberships([0, 1], [2, 3]))
+    # Clusters: a new one, then those of lower Z2 and Z1
+    order, lower_index, overlap = order_like(memberships([4, 5], [2, 3], [0, 1]), lower)
+
+    assert order.tolist() == [2, 1, 0]
+    assert lower_index.tolist() == [0, 1, -1]
+    assert overlap[:2] == pytest.approx([1.0, 1.0])
+    assert np.isnan(overlap[2])
+
+
+def test_order_like_drops_matches_with_little_overlap():
+    """A cluster of the lower K that is gone is not matched to an unrelated cluster."""
+    lower = ClusterReference(["Z1", "Z2"], memberships([0, 1], [2, 3]))
+    # Lower Z1 (objects 0, 1) is gone; the small cluster of object 0 barely overlaps it
+    order, lower_index, _ = order_like(memberships([4, 5], [0], [2, 3]), lower, min_overlap=0.6)
+
+    assert order.tolist() == [2, 0, 1]
+    assert lower_index.tolist() == [1, -1, -1]
+
+
+def test_order_like_prefers_the_same_cluster_over_a_larger_one():
+    lower = ClusterReference(["Z1"], memberships([2, 3]))
+    order, lower_index, overlap = order_like(memberships([0, 1, 2, 3, 4], [2, 3]), lower)
+
+    assert order.tolist() == [1, 0]
+    assert overlap[0] == pytest.approx(1.0)
+
+
+def test_align_main_orders_the_reference_like_a_lower_k(tmp_path):
+    """The K=2 reference starts with the cluster of the K=1 reference."""
+    ClusterReference(["Z1"], memberships([2, 3], n_objects=4)).write(
+        tmp_path / "cluster_reference_K1.tsv"
+    )
+    write_run(tmp_path / "K2" / "samples_0.h5", [("A", "B")] * 4)
+
+    align_main([tmp_path], burn_in=0.0, reference_dir=tmp_path)
+
+    reference = ClusterReference.read(tmp_path / "cluster_reference_K2.tsv")
+    assert reference.cluster_names == ["Z1", "Z2"]
+    np.testing.assert_allclose(reference.mean_clusters, [[0, 0, 0.9, 0.9], [0.9, 0.9, 0, 0]])
+    # The stats file follows the same order: a0 is now cluster B
+    stats = pd.read_csv(tmp_path / "K2" / "stats_K2_0.tsv", sep="\t")
+    assert stats["areal_a0_f0_s0"].tolist() == pytest.approx([EFFECT["B"][0]] * 4)
 
 
 # --- Cluster summaries ------------------------------------------------------------
