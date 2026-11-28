@@ -9,7 +9,9 @@ from pathlib import Path
 from sbayes.load_data import FeatureType
 from sbayes.sampling.loggers import write_stats_file
 from sbayes.tools._h5 import parse_run_location
-from sbayes.cluster_table import ClusterReference, align_to_reference, find_reference_files
+from sbayes.cluster_table import (
+    ClusterReference, align_to_reference, find_reference_files, table_cluster_names
+)
 from sbayes.results import Results, cluster_overlap
 from sbayes.tools.summarize_clusters import main as summarize_main
 from sbayes.tools.align_clusters import align_runs, find_runs, main as align_main
@@ -452,7 +454,7 @@ def test_align_to_an_edited_reference(tmp_path):
     ClusterReference.from_results(results).write(tmp_path / "ref.tsv")
 
     table = pd.read_csv(tmp_path / "ref.tsv", sep="\t")
-    table = table[["object", "a1", "a0"]].rename(columns={"a1": "east", "a0": "west"})
+    table = table[["object", "Z2", "Z1"]].rename(columns={"Z2": "east", "Z1": "west"})
     table.to_csv(tmp_path / "ref.tsv", sep="\t", index=False)
 
     aligned, overlap = align_to_reference(results, ClusterReference.read(tmp_path / "ref.tsv"))
@@ -460,6 +462,12 @@ def test_align_to_an_edited_reference(tmp_path):
     np.testing.assert_allclose(aligned.clusters[:, 0], results.clusters[:, 1])
     assert aligned.areal_effect["east"]["f0"][0] == pytest.approx(EFFECT["B"])
     assert overlap == pytest.approx([1.0, 1.0])
+
+
+def test_tables_name_clusters_z1_z2():
+    """Tables replace the internal names a0, a1, ... and keep other names."""
+    assert table_cluster_names(["a0", "a1", "a10"]) == ["Z1", "Z2", "Z11"]
+    assert table_cluster_names(["east", "a1x"]) == ["east", "a1x"]
 
 
 def test_align_to_reference_matches_objects_by_id(tmp_path):
@@ -511,7 +519,7 @@ def test_summarize_writes_one_table_per_run(tmp_path):
     assert [p.name for p in paths] == ["cluster_summary_K2_0.tsv", "cluster_summary_K2_1.tsv"]
     summary_0 = ClusterReference.read(paths[0])
     summary_1 = ClusterReference.read(paths[1])
-    assert summary_0.cluster_names == ["a0", "a1"]
+    assert summary_0.cluster_names == ["Z1", "Z2"]
     np.testing.assert_allclose(summary_0.mean_clusters, [[0.9, 0.9, 0, 0], [0, 0, 0.9, 0.9]])
     # Without a reference, each run keeps its own labels
     np.testing.assert_allclose(summary_1.mean_clusters, summary_0.mean_clusters[::-1])
@@ -574,7 +582,7 @@ def test_summary_of_an_older_samples_file_lists_object_indices(tmp_path):
     (path,) = summarize_main([tmp_path], burn_in=0.0)
 
     table = pd.read_csv(path, sep="\t")
-    assert list(table.columns) == ["object", "a0", "a1"]
+    assert list(table.columns) == ["object", "Z1", "Z2"]
 
 
 
@@ -588,7 +596,7 @@ def test_summarize_combines_the_runs_of_a_directory(tmp_path):
     assert path.name == "cluster_summary_K2.tsv"
     assert not list(tmp_path.rglob("cluster_summary_K2_*.tsv"))
     summary = ClusterReference.read(path)
-    assert summary.cluster_names == ["a0", "a1"]
+    assert summary.cluster_names == ["Z1", "Z2"]
     # A is a0 in the first run: (1 * 0.9 + 3 * 0.5) / 4 = 0.6
     np.testing.assert_allclose(summary.mean_clusters, [[0.6, 0.6, 0, 0], [0, 0, 0.6, 0.6]])
 

@@ -13,7 +13,8 @@ A cluster table holds the mean membership of each object (rows) in each cluster
 
 The table is meant to be human-readable and editable:
 - the column order sets the cluster order (e.g. the colours on a map)
-- the column names set the cluster names
+- the column names set the cluster names. Tables label the clusters Z1, Z2, ... in
+  place of the internal names a0, a1, ... of the samples and stats files
 - the `object` column holds the object index in the data, and the optional `id` and
   `name` columns identify the objects. If `id` is given, objects are matched by ID.
 """
@@ -34,6 +35,19 @@ OBJECT_COLUMNS = ("object", "id", "name")
 """Columns that identify the objects. All other columns are clusters."""
 
 FILE_PATTERN = re.compile(r"cluster_reference_K(\d+)\.tsv")
+INTERNAL_NAME = re.compile(r"a(\d+)")
+
+
+def table_cluster_names(cluster_names: list[str]) -> list[str]:
+    """The cluster names for a table: the internal names a0, a1, ... become Z1, Z2, ...
+
+    Other names, e.g. those of an edited reference, are kept.
+    """
+    names = []
+    for name in cluster_names:
+        match = INTERNAL_NAME.fullmatch(name)
+        names.append(f"Z{int(match.group(1)) + 1}" if match else name)
+    return names
 
 
 def reference_file_name(n_clusters: int) -> str:
@@ -80,7 +94,7 @@ class ClusterReference:
         object_names: list | None = None,
     ) -> ClusterReference:
         return cls(
-            cluster_names=list(results.cluster_names),
+            cluster_names=table_cluster_names(results.cluster_names),
             mean_clusters=results.mean_clusters(),
             object_ids=None if object_ids is None else [str(i) for i in object_ids],
             object_names=None if object_names is None else [str(n) for n in object_names],
@@ -105,7 +119,7 @@ class ClusterReference:
             cluster_names: the cluster names. None = those of the metadata.
         """
         return cls(
-            cluster_names=list(cluster_names or metadata["cluster_names"]),
+            cluster_names=table_cluster_names(cluster_names or metadata["cluster_names"]),
             mean_clusters=mean_clusters,
             object_ids=metadata.get("object_ids"),
             object_names=metadata.get("object_names"),
