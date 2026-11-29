@@ -324,6 +324,7 @@ class Results:
         burn_in: float = 0.1,
         subsample_interval: int = 1,
         do_match_clusters: bool = True,
+        include_likelihood: bool = True,
     ) -> Self:
         """Load the results of one run from its samples h5 file.
 
@@ -340,6 +341,8 @@ class Results:
                 the whole chain, before the burn-in is removed, so the labels do not
                 depend on `burn_in` or `subsample_interval` and agree with the stats
                 file.
+            include_likelihood: if False, skip the pointwise likelihood (the largest
+                array, only needed for model comparison), which speeds up reading.
 
         Returns:
             The results of the run.
@@ -355,16 +358,14 @@ class Results:
                 f"`subsample_interval` must be positive, but was {subsample_interval}."
             )
 
-        metadata, arrays = read_h5_samples(h5_path, match=do_match_clusters)
+        metadata, arrays = read_h5_samples(
+            h5_path, match=do_match_clusters, include_likelihood=include_likelihood,
+            burn_in=burn_in, subsample_interval=subsample_interval,
+        )
         cluster_names = metadata["cluster_names"]
         feature_names = metadata["feature_names"]
         confounders = metadata["confounders"]
         partitions = metadata["partitions"]
-
-        # Apply burn-in and subsampling
-        n_total = len(arrays["z"])
-        indices = np.arange(int(burn_in * n_total), n_total, subsample_interval)
-        arrays = {key: array[indices] for key, array in arrays.items()}
 
         w = arrays["w"]
         log_posterior = arrays.get("log_posterior")
@@ -402,7 +403,7 @@ class Results:
             feature_names=feature_names,
             feature_states=feature_states,
             groups_by_confounders=confounders,
-            sample_id=np.arange(len(indices)),
+            sample_id=np.arange(len(arrays["z"])),
             log_posterior=log_posterior,
             log_likelihood=log_likelihood,
             likelihood_pointwise=likelihood_pointwise,
@@ -744,11 +745,15 @@ def read_h5_samples(
     extra_keys: Sequence[str] = (),
     match: bool = True,
     include_derived: bool = True,
+    include_likelihood: bool = True,
+    burn_in: float = 0.0,
+    subsample_interval: int = 1,
 ) -> tuple[dict[str, Any], dict[str, NDArray]]:
     """Read the metadata and the sample arrays of one run from its samples h5 file.
 
     Reads the cluster assignments, the weights, the effect parameters and the derived
-    log-densities of the whole chain, with no burn-in removed.
+    log-densities. The clusters are matched over the whole chain, before the burn-in
+    and subsampling are applied.
 
     Args:
         h5_path: path to the samples h5 file
@@ -757,6 +762,9 @@ def read_h5_samples(
             consistent across the chain (see `match_clusters`)
         include_derived: if False, skip the log-densities in `/derived`, e.g. to avoid
             reading the (large) pointwise likelihood when only the clusters are needed
+        include_likelihood: if False, skip only the pointwise likelihood
+        burn_in: proportion of the samples to discard from the start of the chain
+        subsample_interval: keep only every n-th sample after the burn-in
 
     Returns:
         The metadata, and the arrays by h5 key. Besides the keys read from the file,
@@ -778,11 +786,12 @@ def read_h5_samples(
         partitions = metadata["partitions"]
 
         # Old-format h5 files have a chain dimension at axis 1
-        old_format = np.array(f.get_node(f.root, "z")).ndim == 4
+        old_format = f.get_node(f.root, "z").ndim == 4
 
         def read(key: str) -> NDArray:
             """Read one parameter array, dropping the chain dimension if present."""
-            array = np.array(f.get_node(f.root, key))
+            # Reading in one go is much faster than np.array(node), which reads row by row
+            array = f.get_node(f.root, key)[:]
             if old_format and array.ndim > 1:
                 array = array[:, 0]
             return array
@@ -804,19 +813,17 @@ def read_h5_samples(
         keys += [k for k in extra_keys if k not in keys and f"/{k}" in f]
         arrays = {key: read(key) for key in keys}
 
+        likelihood_node = na_values = None
         if include_derived and "derived" in f.root:
             derived = f.get_node(f.root, "derived")
 
             if "log_posterior" in derived:
-                log_posterior = f.get_node(derived, "log_posterior")
-                arrays["log_posterior"] = np.array(log_posterior)
+                arrays["log_posterior"] = f.get_node(derived, "log_posterior")[:]
 
-            if "likelihood" in derived:
-                likelihood = np.array(f.get_node(derived, "likelihood"))
+            if include_likelihood and "likelihood" in derived:
+                likelihood_node = f.get_node(derived, "likelihood")
                 if "na_values" in derived:
-                    na_values = np.array(f.get_node(derived, "na_values"))
-                    likelihood = likelihood[:, ~na_values]
-                arrays["likelihood_pointwise"] = likelihood
+                    na_values = f.get_node(derived, "na_values")[:]
 
         if (include_derived
                 and "log_posterior" not in arrays
@@ -831,7 +838,18 @@ def read_h5_samples(
             )
             arrays["log_posterior"] = read("potential_energy")
 
-    arrays = _crop_to_common_length(arrays)
+        arrays = _crop_to_common_length(
+            arrays, likelihood_node.nrows if likelihood_node is not None else None)
+        n_samples = len(arrays["z"])
+        keep = slice(int(burn_in * n_samples), n_samples, subsample_interval)
+
+        likelihood = None
+        if likelihood_node is not None:
+            # The largest array by far, so only the kept samples are read
+            likelihood = likelihood_node[keep]
+            if na_values is not None:
+                # Row-major like the other arrays (the mask would give column-major)
+                likelihood = np.ascontiguousarray(likelihood[:, ~na_values])
 
     z = arrays["z"]
     clusters = np.transpose(z[:, :, :-1], (0, 2, 1)).astype(np.float64)
@@ -843,6 +861,9 @@ def read_h5_samples(
         match_clusters(clusters, z, {k: arrays[k] for k in per_cluster_keys})
     arrays["clusters"] = clusters
 
+    arrays = {key: array[keep] for key, array in arrays.items()}
+    if likelihood is not None:
+        arrays["likelihood_pointwise"] = likelihood
     return metadata, arrays
 
 
@@ -942,14 +963,18 @@ def match_clusters(
         clusters_sum += clusters[i]
 
 
-def _crop_to_common_length(arrays: dict[str, NDArray]) -> dict[str, NDArray]:
-    """Crop all per-sample arrays to the length of the shortest one.
+def _crop_to_common_length(
+    arrays: dict[str, NDArray], max_length: int | None = None,
+) -> dict[str, NDArray]:
+    """Crop all per-sample arrays to the length of the shortest one (or `max_length`).
 
     The arrays grow by appending samples, so the rows they share are complete and
     aligned. A file read during a run can be caught between the appends of two
     arrays, leaving the last chunk in only some of them.
     """
     n_samples = min(len(array) for array in arrays.values())
+    if max_length is not None:
+        n_samples = min(n_samples, max_length)
     if any(len(array) != n_samples for array in arrays.values()):
         logger.debug(f"Cropping the sample arrays to {n_samples} common samples.")
     return {key: array[:n_samples] for key, array in arrays.items()}
