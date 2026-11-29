@@ -39,6 +39,12 @@ where = ["."]
 include = ["sbayes*"]
 
 [tool.pytest.ini_options]
+# Slow tests are skipped by default: run them with `pytest -m slow`, or all tests with
+# `pytest -m ""`
+addopts = "-m 'not slow'"
+markers = [
+    "slow: end-to-end runs of the full pipeline (deselected by default)",
+]
 filterwarnings = [
     "ignore:object name is not a valid Python identifier:tables.exceptions.NaturalNameWarning",
 ]

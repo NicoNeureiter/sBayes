@@ -16,6 +16,7 @@ from pathlib import Path
 import jax.random as random
 import numpy as np
 import pandas as pd
+import pytest
 import tables
 import warnings
 
@@ -24,6 +25,8 @@ from sbayes.results import Results
 from sbayes.simulate.config import load_config
 from sbayes.simulate.simulator import Simulator
 from sbayes.simulate.validate import compare_parameters, read_simulations
+
+pytestmark = pytest.mark.slow
 
 SIMULATE_CONFIG_PATH = Path("experiments/simulation/config_simulate.yaml")
 SOUTH_AMERICA_CONFIG = Path("experiments/south_america/config.yaml")
