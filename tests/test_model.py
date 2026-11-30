@@ -175,3 +175,15 @@ def test_generate_initial_params_initializes_confounding_effects(data, config):
             assert jnp.isfinite(value).all()
             # Each row is a probability vector over the states
             assert np.allclose(value.sum(axis=-1), 1.0)
+
+
+def test_likelihood_noise_bounds_the_cost_of_an_observation(build_model):
+    """With noise, every state has a probability of at least noise / n_states."""
+    model = build_model({"model": {"likelihood_noise": 0.1}})
+    with numpyro.handlers.seed(rng_seed=0):
+        trace = numpyro.handlers.trace(model.get_model).get_trace()
+    for partition in model.partitions:
+        if isinstance(partition, CategoricalFeatures):
+            probs = trace[f"x_{partition.name}"]["fn"].base_dist.probs
+            assert jnp.all(probs >= 0.1 / partition.n_states - 1e-6)
+            assert np.allclose(probs.sum(axis=-1), 1.0, atol=1e-5)
