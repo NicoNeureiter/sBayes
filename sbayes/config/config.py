@@ -709,6 +709,11 @@ class ModelConfig(BaseConfig):
     sample_from_prior: bool = False
     """If `true`, the data is ignored and parameters are sampled from the prior distribution."""
 
+    likelihood_noise: float = Field(default=0.0, ge=0.0, lt=1.0)
+    """Share of each categorical prediction spread evenly over the states:
+    `(1 - noise) * mixture + noise / n_states`. Limits how much a single surprising
+    observation can cost, e.g. 0.01. Only applies to categorical features."""
+
     @classmethod
     def deprecated_attributes(cls) -> list[str]:
         return ["sample_source"]

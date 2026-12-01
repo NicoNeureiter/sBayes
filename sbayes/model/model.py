@@ -238,6 +238,11 @@ class Model:
         )
         # shape: (n_objects, n_features, n_states)
 
+        # Mix in a fixed share of uniform noise, which bounds the cost of any observation
+        noise = self.config.likelihood_noise
+        if noise > 0:
+            p_data_mixed = (1 - noise) * p_data_mixed + noise / partition.n_states
+
         with numpyro.plate(f"plate_objects_lh_{p_name}", self.shapes.n_objects, dim=-2):
             with numpyro.plate(f"plate_features_lh_{p_name}", partition.n_features, dim=-1):
                 with numpyro.handlers.mask(mask=~partition.na_values):

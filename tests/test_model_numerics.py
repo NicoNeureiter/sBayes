@@ -25,6 +25,7 @@ MODEL_SETTINGS = {
     "estimate_no_cluster_concentration": {
         "prior": {"cluster_assignment": {"estimate_no_cluster_concentration": True}}
     },
+    "likelihood_noise": {"likelihood_noise": 0.01},
     "three_clusters": {"clusters": 3},
     "one_cluster": {"clusters": 1},
 }
